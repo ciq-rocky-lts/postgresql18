@@ -1,0 +1,37 @@
+From: Jeff Uphoff <juphoff@ciq.com>
+Date: Wed, 9 Dec 2026 00:00:00 +0000
+Subject: [PATCH] postgresql-setup: keep the upgrade destination when
+ enabling checksums fails
+
+In postgresql-setup 8.12, upgrade() enables data checksums on the old
+cluster before checking the destination.  If pg_checksums --enable fails
+(checksums already enabled, the old cluster in use or damaged), only
+script_result is set: initdb and the check_not_initialized() guard are
+skipped, but failure_cleanup stays true, so the failure handler runs
+"rm -rf $pgdata".  In a separate-directory upgrade that deletes the
+destination even if it already holds an initialized cluster.  8.9 had no
+checksum step, and each of its pre-initdb failure paths disabled the
+cleanup.
+
+On this path initdb never ran, so nothing in $pgdata was created by this
+run: disable the cleanup.  The in-place rollback (moving ${pgdata}-old
+back to $pgdata) is unchanged; $pgdata does not exist at that point.
+
+PostgreSQL 18 requires --data-checksums or --no-data-checksums when
+upgrading a cluster without checksums, so this path is reachable in
+normal use.  Not fixed upstream as of 8.12 (devexp-db/postgresql-setup).
+
+--- a/postgresql-setup-8.12/bin/postgresql-setup.in
++++ b/postgresql-setup-8.12/bin/postgresql-setup.in
+@@ -511,6 +511,11 @@
+     local failure_cleanup=true
+     if [ $script_result -ne 0 ]; then
+         debug "script failed, skipping initdb..."
++        # Nothing has been created in $pgdata yet (initdb did not run), so do
++        # not remove it after this unsuccessful upgrade: it may hold an
++        # already initialized data directory.  The in-place rollback below
++        # still moves the old data directory back.
++        failure_cleanup=false
+     elif ! check_not_initialized; then
+         # Don't try to re-init initialized data directory and also do not
+         # remove it after this unsuccessful upgrade.
